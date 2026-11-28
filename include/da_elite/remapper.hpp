@@ -20,64 +20,6 @@ namespace da_elite {
 
 namespace detail {
 
-[[nodiscard]] inline bool is_extended_vk(uint32_t vk) noexcept {
-    switch (vk) {
-        case VK_RMENU:
-        case VK_RCONTROL:
-        case VK_INSERT:
-        case VK_DELETE:
-        case VK_HOME:
-        case VK_END:
-        case VK_PRIOR:
-        case VK_NEXT:
-        case VK_UP:
-        case VK_DOWN:
-        case VK_LEFT:
-        case VK_RIGHT:
-        case VK_NUMLOCK:
-        case VK_CANCEL:
-        case VK_SNAPSHOT:
-        case VK_DIVIDE:
-        case VK_LWIN:
-        case VK_RWIN:
-        case VK_APPS:
-        case VK_MEDIA_NEXT_TRACK:
-        case VK_MEDIA_PREV_TRACK:
-        case VK_MEDIA_STOP:
-        case VK_MEDIA_PLAY_PAUSE:
-        case VK_VOLUME_MUTE:
-        case VK_VOLUME_DOWN:
-        case VK_VOLUME_UP:
-        case VK_BROWSER_BACK:
-        case VK_BROWSER_FORWARD:
-            return true;
-        default:
-            return false;
-    }
-}
-
-inline void append_key_input(std::array<INPUT, 6>& inputs, size_t& count, uint16_t vk, bool down) noexcept {
-    if (count >= inputs.size()) return;
-    INPUT in{};
-    in.type = INPUT_KEYBOARD;
-    in.ki.wVk = vk;
-    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-    DWORD flags = down ? 0 : KEYEVENTF_KEYUP;
-    if (is_extended_vk(vk)) flags |= KEYEVENTF_EXTENDEDKEY;
-    in.ki.dwFlags = flags;
-    inputs[count++] = in;
-}
-
-inline void append_mouse_input(std::array<INPUT, 6>& inputs, size_t& count,
-                               DWORD flags, DWORD mouse_data = 0) noexcept {
-    if (count >= inputs.size()) return;
-    INPUT in{};
-    in.type = INPUT_MOUSE;
-    in.mi.dwFlags = flags;
-    in.mi.mouseData = mouse_data;
-    inputs[count++] = in;
-}
-
 inline void send_binding_event(const RuntimeBinding& binding, bool is_down) noexcept {
     std::array<INPUT, 6> inputs; // NOLINT(cppcoreguidelines-pro-type-member-init)
     size_t count = 0;

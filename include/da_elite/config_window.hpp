@@ -23,17 +23,6 @@ namespace da_elite {
 
 namespace detail {
 
-[[nodiscard]] inline bool is_apps_dark_theme() noexcept {
-    DWORD val = 1;
-    DWORD sz = sizeof(val);
-    if (RegGetValueW(HKEY_CURRENT_USER,
-                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &val, &sz) == ERROR_SUCCESS) {
-        return val == 0;
-    }
-    return false;
-}
-
 [[nodiscard]] inline FixedWString<256> format_stages_text(const std::vector<uint16_t>& stages) noexcept {
     FixedWString<256> out;
     for (size_t i = 0; i < stages.size(); ++i) {
@@ -148,7 +137,7 @@ public:
         }
 
         register_class(inst);
-        dark_ = detail::is_apps_dark_theme();
+        dark_ = is_apps_dark_theme();
 
         const UINT sys_dpi = GetDpiForSystem();
         const int w = MulDiv(500, static_cast<int>(sys_dpi), 96);

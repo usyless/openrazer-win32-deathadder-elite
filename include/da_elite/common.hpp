@@ -32,8 +32,18 @@ using ulp::str::to_fixed_str;
 using ulp::str::to_fixed_wstr;
 using ulp::str::to_utf8;
 using ulp::str::to_wide;
+using ulp::win::attach_parent_console_if_present;
 using ulp::win::win32_error_utf8;
+using ulp::win::darkmode::is_apps_dark_theme;
 using ulp::win::fs::write_file_bytes;
+using ulp::win::fs::write_file_bytes_atomic;
+using ulp::win::input::append_key_input;
+using ulp::win::input::append_mouse_input;
+using ulp::win::input::format_vk_label;
+using ulp::win::input::is_extended_vk;
+using usylibpp::util::StartupCommandCandidates;
+using usylibpp::util::extract_startup_command_exe;
+using usylibpp::util::is_startup_approved_bytes;
 
 inline constexpr const wchar_t* APP_NAME = L"DeathAdder Elite";
 inline constexpr const wchar_t* APP_VERSION = DA_ELITE_VERSION_WSTR;

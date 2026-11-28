@@ -564,19 +564,6 @@ private:
     std::string json_scratch_;
 };
 
-void attach_parent_console_if_present() noexcept {
-    const HANDLE out_h = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (out_h != nullptr && out_h != INVALID_HANDLE_VALUE && GetFileType(out_h) != FILE_TYPE_UNKNOWN) {
-        return;
-    }
-    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-        FILE* f_out = nullptr;
-        FILE* f_err = nullptr;
-        freopen_s(&f_out, "CONOUT$", "w", stdout);
-        freopen_s(&f_err, "CONOUT$", "w", stderr);
-    }
-}
-
 void print_help() {
     std::println(
         "da-elite.exe — Lightweight Razer DeathAdder Elite controller\n"
