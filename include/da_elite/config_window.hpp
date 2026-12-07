@@ -139,23 +139,47 @@ public:
         register_class(inst);
         dark_ = is_apps_dark_theme();
 
-        const UINT sys_dpi = GetDpiForSystem();
-        const int w = MulDiv(500, static_cast<int>(sys_dpi), 96);
-        const int h = MulDiv(470, static_cast<int>(sys_dpi), 96);
-
-        RECT rc{.left = 0, .top = 0, .right = w, .bottom = h};
+        constexpr int BASE_W = 500;
+        constexpr int BASE_H = 470;
         const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        AdjustWindowRectExForDpi(&rc, style, FALSE, 0, sys_dpi);
 
-        const int cw = rc.right - rc.left;
-        const int ch = rc.bottom - rc.top;
-        const int sx = (GetSystemMetrics(SM_CXSCREEN) - cw) / 2;
-        const int sy = (GetSystemMetrics(SM_CYSCREEN) - ch) / 2;
+        RECT work{.left = 0, .top = 0, .right = GetSystemMetrics(SM_CXSCREEN), .bottom = GetSystemMetrics(SM_CYSCREEN)};
+        POINT cursor{};
+        if (GetCursorPos(&cursor) != FALSE) {
+            if (HMONITOR mon = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY); mon != nullptr) {
+                MONITORINFO mi{.cbSize = sizeof(mi)};
+                if (GetMonitorInfoW(mon, &mi) != FALSE) {
+                    work = mi.rcWork;
+                }
+            }
+        }
+
+        const UINT init_dpi = GetDpiForSystem();
+        RECT rc{
+            .left = 0,
+            .top = 0,
+            .right = MulDiv(BASE_W, static_cast<int>(init_dpi), 96),
+            .bottom = MulDiv(BASE_H, static_cast<int>(init_dpi), 96),
+        };
+        AdjustWindowRectExForDpi(&rc, style, FALSE, 0, init_dpi);
 
         hwnd_ = CreateWindowExW(
             0, CONFIG_CLASS, L"Razer DeathAdder Elite — Settings",
-            style, sx, sy, cw, ch, nullptr, nullptr, inst, this);
+            style, work.left, work.top, rc.right - rc.left, rc.bottom - rc.top,
+            nullptr, nullptr, inst, this);
         if (hwnd_ == nullptr) return;
+
+        // Resize and center using the target monitor's actual DPI (set in on_create),
+        // clamped inside the monitor's work area so the window never spawns out of bounds.
+        RECT final_rc{.left = 0, .top = 0, .right = sc(BASE_W), .bottom = sc(BASE_H)};
+        AdjustWindowRectExForDpi(&final_rc, style, FALSE, 0, dpi_);
+        const int cw = final_rc.right - final_rc.left;
+        const int ch = final_rc.bottom - final_rc.top;
+        const int work_w = work.right - work.left;
+        const int work_h = work.bottom - work.top;
+        const int sx = work.left + std::max(0, (work_w - cw) / 2);
+        const int sy = work.top + std::max(0, (work_h - ch) / 2);
+        SetWindowPos(hwnd_, nullptr, sx, sy, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
 
         ShowWindow(hwnd_, SW_SHOWNORMAL);
         UpdateWindow(hwnd_);
@@ -283,6 +307,7 @@ private:
                                  sc(x), sc(y), sc(w), sc(h), hwnd_,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst_, nullptr);
         if (c != nullptr) {
+            controls_.push_back(CtrlLayout{.hwnd = c, .x = x, .y = y, .w = w, .h = h});
             SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font_.get()), TRUE);
             if (dark_) {
                 const bool is_combo = (std::wstring_view{cls} == WC_COMBOBOXW);
@@ -300,6 +325,8 @@ private:
 
     void on_create(HWND hwnd) {
         hwnd_ = hwnd;
+        controls_.clear();
+        controls_.reserve(48);
         dpi_ = GetDpiForWindow(hwnd);
         if (dpi_ == 0) dpi_ = 96;
 
@@ -593,6 +620,10 @@ private:
                 break;
             }
 
+            case WM_DPICHANGED:
+                on_dpi_changed(hwnd, HIWORD(wp), reinterpret_cast<const RECT*>(lp));
+                return 0;
+
             case WM_CLOSE:
                 DestroyWindow(hwnd);
                 return 0;
@@ -615,6 +646,7 @@ private:
                 chk_startup_ = nullptr;
                 cmb_actions_.fill(nullptr);
                 btn_keys_.fill(nullptr);
+                controls_.clear();
                 hwnd_ = nullptr;
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
@@ -625,6 +657,56 @@ private:
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+
+    void on_dpi_changed(HWND hwnd, UINT new_dpi, const RECT* suggested) {
+        if (new_dpi == 0) return;
+        dpi_ = new_dpi;
+
+        NONCLIENTMETRICSW ncm{.cbSize = sizeof(ncm)};
+        if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi_) != FALSE) {
+            font_.reset(CreateFontIndirectW(&ncm.lfMessageFont));
+        }
+
+        if (suggested != nullptr) {
+            SetWindowPos(hwnd, nullptr,
+                         suggested->left, suggested->top,
+                         suggested->right - suggested->left,
+                         suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+
+        HDWP hdwp = BeginDeferWindowPos(static_cast<int>(controls_.size()));
+        for (const auto& ctrl : controls_) {
+            if (ctrl.hwnd == nullptr) continue;
+            if (hdwp != nullptr) {
+                hdwp = DeferWindowPos(hdwp, ctrl.hwnd, nullptr,
+                                      sc(ctrl.x), sc(ctrl.y), sc(ctrl.w), sc(ctrl.h),
+                                      SWP_NOZORDER | SWP_NOACTIVATE);
+            } else {
+                SetWindowPos(ctrl.hwnd, nullptr,
+                             sc(ctrl.x), sc(ctrl.y), sc(ctrl.w), sc(ctrl.h),
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        if (hdwp != nullptr) {
+            EndDeferWindowPos(hdwp);
+        }
+
+        for (const auto& ctrl : controls_) {
+            if (ctrl.hwnd != nullptr) {
+                SendMessageW(ctrl.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font_.get()), FALSE);
+            }
+        }
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+
+    struct CtrlLayout {
+        HWND hwnd = nullptr;
+        int x = 0;
+        int y = 0;
+        int w = 0;
+        int h = 0;
+    };
 
     HINSTANCE inst_ = nullptr;
     HWND hwnd_ = nullptr;
@@ -649,6 +731,7 @@ private:
     HWND chk_startup_ = nullptr;
     std::array<HWND, 5> cmb_actions_{};
     std::array<HWND, 5> btn_keys_{};
+    std::vector<CtrlLayout> controls_;
     std::wstring status_scratch_;
 };
 
