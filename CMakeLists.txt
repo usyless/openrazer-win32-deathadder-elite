@@ -130,6 +130,7 @@ endif()
 add_executable(da-elite WIN32
     src/main.cpp
     resources/app.rc
+    resources/app.manifest
 )
 set_target_properties(da-elite PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 target_link_libraries(da-elite PRIVATE
