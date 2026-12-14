@@ -12,10 +12,12 @@
 #include <shellapi.h>
 #include <wil/resource.h>
 #include <windowsx.h>
+#include <wtsapi32.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <optional>
 #include <print>
@@ -37,6 +39,14 @@ constexpr GUID HID_INTERFACE_GUID = {
     .Data2 = 0xF16F,
     .Data3 = 0x11CF,
     .Data4 = {0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30},
+};
+
+// GUID_CONSOLE_DISPLAY_STATE = {6FE69556-704A-47A0-8F24-C28D936FDA47}
+constexpr GUID CONSOLE_DISPLAY_STATE_GUID = {
+    .Data1 = 0x6FE69556,
+    .Data2 = 0x704A,
+    .Data3 = 0x47A0,
+    .Data4 = {0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47},
 };
 
 enum MenuId : uint8_t {
@@ -86,6 +96,9 @@ public:
         filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
         filter.dbcc_classguid = HID_INTERFACE_GUID;
         dev_notify_ = RegisterDeviceNotificationW(hwnd_, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
+        power_notify_ = RegisterPowerSettingNotification(hwnd_, &CONSOLE_DISPLAY_STATE_GUID,
+                                                         DEVICE_NOTIFY_WINDOW_HANDLE);
+        wts_registered_ = (WTSRegisterSessionNotification(hwnd_, NOTIFY_FOR_THIS_SESSION) != FALSE);
 
         add_tray();
         apply_all_to_device(false);
@@ -129,6 +142,16 @@ public:
         if (dev_notify_ != nullptr) {
             UnregisterDeviceNotification(dev_notify_);
             dev_notify_ = nullptr;
+        }
+        if (power_notify_ != nullptr) {
+            UnregisterPowerSettingNotification(power_notify_);
+            power_notify_ = nullptr;
+        }
+        if (wts_registered_) {
+            if (hwnd_ != nullptr && IsWindow(hwnd_)) {
+                WTSUnRegisterSessionNotification(hwnd_);
+            }
+            wts_registered_ = false;
         }
         remove_tray();
         config_.close();
@@ -212,10 +235,12 @@ private:
                 return TRUE;
 
             case WM_POWERBROADCAST:
-                if (!shut_down_ && (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND)) {
-                    SetTimer(hwnd_, TIMER_REAPPLY, 600, nullptr);
-                }
+                if (!shut_down_) on_power_broadcast(wp, lp);
                 return TRUE;
+
+            case WM_WTSSESSION_CHANGE:
+                if (!shut_down_) on_session_change(wp);
+                return 0;
 
             case WM_ENDSESSION:
                 if (wp != FALSE) {
@@ -224,7 +249,7 @@ private:
                 return 0;
 
             case WM_TIMER:
-                if (!shut_down_ && wp == TIMER_REAPPLY) {
+                if (!shut_down_ && !suspended_ && wp == TIMER_REAPPLY) {
                     KillTimer(hwnd_, TIMER_REAPPLY);
                     mouse_.disconnect();
                     apply_all_to_device(true);
@@ -277,8 +302,73 @@ private:
             driver_mode_applied_ = false;
             update_tip();
             config_.update_status_from_service(settings_);
-        } else if (wp == DBT_DEVICEARRIVAL) {
+        } else if (wp == DBT_DEVICEARRIVAL && !suspended_) {
             SetTimer(hwnd_, TIMER_REAPPLY, 250, nullptr);
+        }
+    }
+
+    void on_power_broadcast(WPARAM wp, LPARAM lp) {
+        switch (wp) {
+            case PBT_APMSUSPEND:
+                suspended_ = true;
+                KillTimer(hwnd_, TIMER_REAPPLY);
+                remapper_.stop();
+                if (driver_mode_applied_) {
+                    (void)mouse_.set_device_mode(protocol::DeviceMode::Normal);
+                    driver_mode_applied_ = false;
+                }
+                mouse_.disconnect();
+                break;
+
+            case PBT_APMRESUMEAUTOMATIC:
+            case PBT_APMRESUMESUSPEND:
+                suspended_ = false;
+                SetTimer(hwnd_, TIMER_REAPPLY, 600, nullptr);
+                break;
+
+            case PBT_POWERSETTINGCHANGE: {
+                const auto* pbs = reinterpret_cast<const POWERBROADCAST_SETTING*>(lp);
+                if (pbs == nullptr || pbs->PowerSetting != CONSOLE_DISPLAY_STATE_GUID ||
+                    pbs->DataLength < sizeof(DWORD)) {
+                    break;
+                }
+                DWORD state = 0;
+                std::memcpy(&state, pbs->Data, sizeof(state));
+                if (state == 0) {
+                    display_off_ = true;
+                } else if (state == 1) {
+                    const bool was_off = display_off_;
+                    display_off_ = false;
+                    if (was_off && !suspended_) {
+                        SetTimer(hwnd_, TIMER_REAPPLY, 600, nullptr);
+                    }
+                }
+                break;
+            }
+
+            default:
+                break;
+        }
+    }
+
+    void on_session_change(WPARAM wp) {
+        switch (wp) {
+            case WTS_SESSION_LOCK:
+            case WTS_CONSOLE_DISCONNECT:
+                session_locked_ = true;
+                remapper_.stop();
+                break;
+
+            case WTS_SESSION_UNLOCK:
+            case WTS_CONSOLE_CONNECT:
+                session_locked_ = false;
+                if (!suspended_) {
+                    SetTimer(hwnd_, TIMER_REAPPLY, 250, nullptr);
+                }
+                break;
+
+            default:
+                break;
         }
     }
 
@@ -314,9 +404,13 @@ private:
             overwrite_to(last_device_status_, mouse_.last_error());
         }
 
-        HidCollectionList cols{};
-        mouse_.copy_collections(cols);
-        remapper_.configure(hwnd_, settings_, cols.span(), force_reconnect);
+        if (session_locked_) {
+            remapper_.stop();
+        } else {
+            HidCollectionList cols{};
+            mouse_.copy_collections(cols);
+            remapper_.configure(hwnd_, settings_, cols.span(), force_reconnect);
+        }
         update_tip();
         config_.update_status_from_service(settings_, refresh_config_status);
     }
@@ -551,6 +645,11 @@ private:
     HWND hwnd_ = nullptr;
     UINT taskbar_created_ = 0;
     HDEVNOTIFY dev_notify_ = nullptr;
+    HPOWERNOTIFY power_notify_ = nullptr;
+    bool wts_registered_ = false;
+    bool suspended_ = false;
+    bool display_off_ = false;
+    bool session_locked_ = false;
     bool shut_down_ = false;
     bool in_destroy_ = false;
     bool driver_mode_applied_ = false;
